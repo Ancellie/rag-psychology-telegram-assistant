@@ -13,3 +13,4 @@ bitsandbytes>=0.43.0
 #   pip install flash-attn --no-build-isolation
 
 python-telegram-bot
+python-dotenv

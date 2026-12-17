@@ -10,8 +10,12 @@ __pycache__/
 venv/
 
 # Data (IMPORTANT - do NOT commit embeddings or raw data if large)
+data/raw/
 data/processed/
 data/enrichment/
+data_prep/data/raw/
+data_prep/data/processed/
+data_prep/data/enrichment/
 
 # Vector DB local snapshots
 qdrant_storage/
