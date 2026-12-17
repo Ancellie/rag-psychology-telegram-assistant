@@ -68,8 +68,20 @@ EMBEDDING_BATCH_SIZE = 16
 MAX_CONTEXT_TOKENS = 3000
 
 
-# --- LLM (Hugging Face backend, first implementation) ---
-LLM_PROVIDER = "huggingface"  # only "huggingface" implemented so far
+# --- LLM (provider selection & Groq API backend) ---
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+GROQ_MODEL_NAME = (
+    os.getenv("GROQ_MODEL_NAME", "").strip() or "openai/gpt-oss-120b"
+)
+GROQ_MAX_TOKENS = 2000
+GROQ_TEMPERATURE = 0.3
+
+LLM_PROVIDER = (
+    os.getenv("LLM_PROVIDER", "").strip().lower()
+    or ("groq" if GROQ_API_KEY else "huggingface")
+)
+
+# --- LLM (Hugging Face backend, local inference) ---
 
 HF_LLM_MODEL_NAME = "Qwen/Qwen3-8B"
 HF_LLM_DEVICE = None                  # None -> auto-detect via src.utils.device.auto_device()
@@ -114,6 +126,7 @@ DEBUG_BOT = True
 
 # --- Telegram bot ---
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_MAX_MESSAGE_LENGTH = 4096
 
 # --- Debug ---
 

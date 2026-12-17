@@ -27,7 +27,11 @@ def main() -> None:
 
     # TelegramBot's constructor validates TELEGRAM_BOT_TOKEN itself and
     # raises a clear ValueError if it's missing — no separate check here.
-    bot = TelegramBot(pipeline=pipeline, token=config.TELEGRAM_BOT_TOKEN)
+    bot = TelegramBot(
+        pipeline=pipeline,
+        token=config.TELEGRAM_BOT_TOKEN,
+        max_message_length=config.TELEGRAM_MAX_MESSAGE_LENGTH,
+    )
 
     print("Starting Telegram bot (polling)...")
     bot.run()

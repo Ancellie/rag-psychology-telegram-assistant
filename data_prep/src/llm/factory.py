@@ -4,27 +4,25 @@ LLM backend selection.
 get_llm(config) -> BaseLLM is the one place that knows how to turn config
 into a concrete backend instance. Everything else in the project —
 retriever, prompt builder, Telegram bot — imports only BaseLLM and calls
-get_llm(config); it never imports LocalHFModel (or, later, GroqLLM /
-OpenAILLM / OllamaLLM) directly.
+get_llm(config); it never imports LocalHFModel or GroqLLM directly.
 
-Deliberately a single if/return, not a registry or plugin system: with
-one backend there is nothing to generalize yet. When a second backend
-(Groq/OpenAI/Ollama) is added, this function grows one more branch keyed
-off config.LLM_PROVIDER — that's the natural point to introduce a dict-based
-dispatch if the branching gets unwieldy, not before.
+Backend classes are imported lazily inside each branch so using a remote
+API backend (e.g. Groq on macOS) never pulls in CUDA-only dependencies
+such as bitsandbytes.
 """
 
 import config
 from .client import BaseLLM
-from .huggingface_llm import LocalHFModel
-from .quantization import build_quantization_config
 
 
 def get_llm(cfg=config) -> BaseLLM:
     """Construct the BaseLLM implementation selected by config.LLM_PROVIDER."""
-    provider = getattr(cfg, "LLM_PROVIDER", "huggingface")
+    provider = getattr(cfg, "LLM_PROVIDER", "huggingface").strip().lower()
 
     if provider == "huggingface":
+        from .huggingface_llm import LocalHFModel
+        from .quantization import build_quantization_config
+
         return LocalHFModel(
             model_name=cfg.HF_LLM_MODEL_NAME,
             device=cfg.HF_LLM_DEVICE,
@@ -36,7 +34,17 @@ def get_llm(cfg=config) -> BaseLLM:
             quantization_config=build_quantization_config(cfg),
         )
 
+    if provider == "groq":
+        from .groq_llm import GroqLLM
+
+        return GroqLLM(
+            api_key=cfg.GROQ_API_KEY,
+            model_name=cfg.GROQ_MODEL_NAME,
+            max_tokens=cfg.GROQ_MAX_TOKENS,
+            temperature=cfg.GROQ_TEMPERATURE,
+        )
+
     raise ValueError(
         f"Unknown LLM_PROVIDER: {provider!r}. "
-        f"Only 'huggingface' is implemented so far."
+        f"Supported providers: 'huggingface', 'groq'."
     )

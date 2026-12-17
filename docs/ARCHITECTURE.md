@@ -23,7 +23,8 @@ rag-psychology-telegram-assistant/
 ├── requirements.txt              # Залежності (дублює data_prep/requirements.txt)
 ├── docs/
 │   ├── ARCHITECTURE.md           # Архітектура, модулі, потік даних
-│   └── STATUS.md                 # Поточний стан, прогалини, відомі проблеми
+│   ├── STATUS.md                 # Поточний стан, прогалини, відомі проблеми
+│   └── TASKS.md                  # Пріоритезований план задач і покращень
 └── data_prep/
     ├── README.md                 # Опис етапу підготовки даних
     ├── config.py                 # Єдина центральна конфігурація
@@ -54,7 +55,8 @@ rag-psychology-telegram-assistant/
         ├── llm/
         │   ├── __init__.py
         │   ├── client.py         # Абстрактний контракт BaseLLM
-        │   ├── factory.py        # Фабрика get_llm(cfg)
+        │   ├── factory.py        # Фабрика get_llm(cfg) з лінивим імпортом
+        │   ├── groq_llm.py       # GroqLLM (Groq Chat Completions API)
         │   ├── huggingface_llm.py# LocalHFModel (Transformers + CausalLM)
         │   ├── models.py         # Dataclass Answer
         │   └── quantization.py   # BitsAndBytesConfig (4bit / 8bit / none)
@@ -80,7 +82,7 @@ rag-psychology-telegram-assistant/
 ## 3. Основні модулі
 
 ### Конфігурація та інфраструктура
-- `data_prep/config.py` — завантажує `.env` через `load_dotenv()`, задає шляхи (`BASE_DIR`, `RAW_DIR`, `PROCESSED_DIR`, `CHUNKS_JSON_PATH`, `FAISS_INDEX_PATH`), параметри чанкінгу й `TOPIC_SHIFT_MARKERS` (EN/RU/UK), налаштування ембедера (`intfloat/multilingual-e5-large`, префікси `passage: ` / `query: `), `MAX_CONTEXT_TOKENS`, параметри `LocalHFModel`, квантизацію, прапори `DEBUG*` та `TELEGRAM_BOT_TOKEN`.
+- `data_prep/config.py` — завантажує `.env` через `load_dotenv()`, задає шляхи (`BASE_DIR`, `RAW_DIR`, `PROCESSED_DIR`, `CHUNKS_JSON_PATH`, `FAISS_INDEX_PATH`), параметри чанкінгу й `TOPIC_SHIFT_MARKERS` (EN/RU/UK), налаштування ембедера (`intfloat/multilingual-e5-large`, префікси `passage: ` / `query: `), `MAX_CONTEXT_TOKENS`, параметри провайдера й Groq (`LLM_PROVIDER`, `GROQ_API_KEY`, `GROQ_MODEL_NAME` з дефолтом `openai/gpt-oss-120b`, `GROQ_MAX_TOKENS = 2000`, `GROQ_TEMPERATURE`), параметри `LocalHFModel`, квантизацію, прапори `DEBUG*`, `TELEGRAM_BOT_TOKEN` та `TELEGRAM_MAX_MESSAGE_LENGTH = 4096`.
 - `data_prep/src/utils/device.py` — функція `auto_device()` повертає `"cuda"`, `"mps"` або `"cpu"`. Використовується і в `Embedder`, і в `LocalHFModel`.
 - `data_prep/src/debug.py` — єдина точка форматування й фільтрації debug-виводу. Функція `is_enabled(cfg, *flag_names)` перевіряє майстер-перемикач `config.DEBUG` і точкові прапори (`DEBUG_RETRIEVAL`, `DEBUG_PROMPT`, `DEBUG_GENERATION`, `DEBUG_TIMINGS`, `DEBUG_BOT`). Використовує `TYPE_CHECKING`, щоб не створювати runtime-залежностей між шарами.
 - `data_prep/src/app.py` — `build_application(cfg=config)` повертає готовий `RAGPipeline`, делегуючи ініціалізацію в `build_default_pipeline(cfg)`.
@@ -97,7 +99,7 @@ rag-psychology-telegram-assistant/
 - `data_prep/src/retrieval/retriever.py` — клас `Retriever` завантажує `index.faiss` і `chunks.json` при ініціалізації, перевіряє `index.ntotal == len(chunks)`. Метод `search(query, top_k=None)` кодує запит через `embedder.embed_query()`, шукає у FAISS (відкидаючи padding-індекси `-1`), мапить результати в `RetrievedChunk` і викликає `debug_retrieval()`.
 
 ### Шар побудови промпта (Prompt)
-- `data_prep/src/prompt/templates.py` — зберігає лише тексти: `SYSTEM_PROMPT_TEMPLATE` (інструкторський тон, у поточному коді — сувора заборона зовнішніх знань, відповідь мовою запиту), `CONTEXT_CHUNK_TEMPLATE`, `CONTEXT_CHUNK_SEPARATOR` та `NO_CONTEXT_NOTICE`. *Узгоджена цільова політика*: за відсутності релевантного контексту дозволяти загальні знання LLM із явною позначкою, що відповідь виходить за межі курсу (ще не реалізовано в коді).
+- `data_prep/src/prompt/templates.py` — зберігає лише тексти: `SYSTEM_PROMPT_TEMPLATE` (інструкторський тон, сувора опора на контекст, відповідь мовою запиту, правила форматування під Telegram із короткими абзацами/простими списками без таблиць/`###`/`---` і вимога природної мови без кальок з автосубтитрів), `CONTEXT_CHUNK_TEMPLATE`, `CONTEXT_CHUNK_SEPARATOR` та `NO_CONTEXT_NOTICE`. *Узгоджена цільова політика*: за відсутності релевантного контексту дозволяти загальні знання LLM із явною позначкою, що відповідь виходить за межі курсу (ще не реалізовано в коді).
 - `data_prep/src/prompt/models.py` — frozen dataclass `BuiltPrompt` (`system`, `context`, `user`, `chunks_used`, `truncated`).
 - `data_prep/src/prompt/builder.py` — клас `PromptBuilder`. Якщо список чанків порожній, підставляє `NO_CONTEXT_NOTICE`. Інакше застосовує tail-drop відбір `_select_within_budget()` у порядку рангу: перший чанк включається завжди (навіть якщо перевищує `MAX_CONTEXT_TOKENS`), наступні додаються, поки сума `token_count` не перевищить бюджет. Викликає `debug_prompt()`.
 
@@ -106,11 +108,12 @@ rag-psychology-telegram-assistant/
 - `data_prep/src/llm/client.py` — абстрактний клас `BaseLLM` з єдиним методом `generate(prompt: BuiltPrompt) -> Answer`.
 - `data_prep/src/llm/quantization.py` — `build_quantization_config(cfg)` перетворює `HF_LLM_QUANTIZATION` (`"4bit"`, `"8bit"`, `"none"`) у `BitsAndBytesConfig` або `None`, обираючи `bfloat16` (якщо CUDA підтримує bf16) або `float16`.
 - `data_prep/src/llm/huggingface_llm.py` — `LocalHFModel(BaseLLM)` завантажує `AutoTokenizer` та `AutoModelForCausalLM`, автодетектує `flash_attention_2` на CUDA (інакше стандартний attention), підтримує `quantization_config` з `device_map="auto"`, форматує повідомлення через `apply_chat_template(..., enable_thinking=...)`, запускає `model.generate()` під `torch.inference_mode()` і викликає `debug_generation()`.
-- `data_prep/src/llm/factory.py` — `get_llm(cfg=config)` повертає `BaseLLM` за `cfg.LLM_PROVIDER` (наразі реалізовано лише `"huggingface"`).
+- `data_prep/src/llm/groq_llm.py` — `GroqLLM(BaseLLM)` викликає `groq.Groq(...).chat.completions.create()` з тим самим форматом системного/користувацького повідомлень, заміряє `latency_seconds`, дістає `prompt_tokens`/`completion_tokens` із `usage` та викликає `debug_generation()`.
+- `data_prep/src/llm/factory.py` — `get_llm(cfg=config)` повертає `BaseLLM` за `cfg.LLM_PROVIDER` (`"huggingface"` або `"groq"`). Імпорти конкретних бекендів виконуються ліниво всередині гілок, щоб при роботі через Groq на macOS не завантажувався `bitsandbytes`.
 
 ### Оркестрація та Telegram-інтерфейс
 - `data_prep/src/rag/pipeline.py` — `RAGPipeline` приймає через конструктор `(retriever, prompt_builder, llm)` і в `answer(query, top_k=None)` оркеструє виклики та заміряє час етапів (`debug_timings`). `build_default_pipeline(cfg=config)` створює реальні `Embedder`, `Retriever`, `PromptBuilder` і `get_llm(cfg)`.
-- `data_prep/src/bot/telegram_bot.py` — `TelegramBot(pipeline, token)` валідує токен, будує `telegram.ext.Application`, реєструє `/start`, `/help` та текстовий обробник (`filters.TEXT & ~filters.COMMAND`; нетекстові апдейти ігноруються). Поки `asyncio.to_thread(self.pipeline.answer, text)` виконує синхронний RAG, фонова задача `_keep_typing` оновлює `ChatAction.TYPING` кожні 4 секунди. Логування виконується через `debug.debug_bot_*` без виводу повного тексту.
+- `data_prep/src/bot/telegram_bot.py` — `TelegramBot(pipeline, token, max_message_length=4096)` валідує токен і ліміт довжини, будує `telegram.ext.Application`, реєструє `/start`, `/help` та текстовий обробник (`filters.TEXT & ~filters.COMMAND`; нетекстові апдейти ігноруються). Поки `asyncio.to_thread(self.pipeline.answer, text)` виконує синхронний RAG, фонова задача `_keep_typing` оновлює `ChatAction.TYPING` кожні 4 секунди. Відповідь проходить через `normalize_for_telegram()`, `split_message()` (по абзацах -> рядках -> словах -> жорсткому зрізу до `max_message_length`) та `render_telegram_html()` із відправкою через `ParseMode.HTML` і fallback у `render_telegram_plain()` при `BadRequest`. Логування виконується через `debug.debug_bot_*` без виводу повного тексту.
 
 ### Скрипти (`data_prep/scripts/`)
 - `run_ingestion.py` — потокова інгестія з `StageTimer` та пропуском помилкових уроків.
@@ -147,7 +150,9 @@ flowchart TD
     Builder --> Templates["src/prompt/templates.py"]
     LLMFactory --> Quant["src/llm/quantization.py"]
     LLMFactory --> HF["src/llm/huggingface_llm.py: LocalHFModel"]
+    LLMFactory --> Groq["src/llm/groq_llm.py: GroqLLM"]
     HF -.->|implements| BaseLLM["src/llm/client.py: BaseLLM"]
+    Groq -.->|implements| BaseLLM
     Embedder --> Device["src/utils/device.py: auto_device()"]
     HF --> Device
     Bot --> Pipeline["src/rag/pipeline.py: RAGPipeline"]
@@ -157,6 +162,7 @@ flowchart TD
     Retriever -.-> Debug["src/debug.py"]
     Builder -.-> Debug
     HF -.-> Debug
+    Groq -.-> Debug
     Pipeline -.-> Debug
     Bot -.-> Debug
 ```
@@ -199,8 +205,8 @@ sequenceDiagram
     Pipe->>LLM: generate(BuiltPrompt)
     LLM-->>Pipe: Answer (text, tokens, latency)
     Pipe-->>Bot: Answer
-    Bot->>Bot: скасування _keep_typing()
-    Bot-->>User: reply_text(answer.text)
+    Bot->>Bot: скасування _keep_typing(), нормалізація + split_message() + HTML
+    Bot-->>User: reply_text / send_message (HTML, fallback plain text)
 ```
 
 - При старті `run_bot.py` викликає `build_application()`, що ініціалізує всі важкі моделі один раз, і запускає `TelegramBot.run()`.

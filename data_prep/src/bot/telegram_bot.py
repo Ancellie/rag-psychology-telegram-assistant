@@ -22,10 +22,13 @@ message text, only chat_id, message length, and a short preview.
 """
 
 import asyncio
+import html
+import re
 import time
 
 from telegram import Update
-from telegram.constants import ChatAction
+from telegram.constants import ChatAction, ParseMode
+from telegram.error import BadRequest
 from telegram.ext import (
     Application,
     ApplicationBuilder,
@@ -59,6 +62,142 @@ GENERIC_ERROR_MESSAGE = (
 
 _TYPING_REFRESH_SECONDS = 4  # Telegram's typing indicator expires after ~5s
 _MESSAGE_PREVIEW_CHARS = 80
+_DEFAULT_MAX_MESSAGE_LENGTH = 4096
+
+_FENCED_CODE_RE = re.compile(r"(?m)^\s*```.*$")
+_HORIZONTAL_RULE_RE = re.compile(r"(?m)^\s*([-*_])(?:\s*\1){2,}\s*$")
+_HEADING_RE = re.compile(r"(?m)^\s*#{1,6}\s+(.+?)\s*#*\s*$")
+_TABLE_LINE_RE = re.compile(r"^\s*\|.+\|\s*$")
+_TABLE_SEPARATOR_RE = re.compile(r"^\s*\|[\s:|-]+\|\s*$")
+_BULLET_RE = re.compile(r"(?m)^(\s*)[-*]\s+")
+_MULTI_NEWLINE_RE = re.compile(r"\n{3,}")
+
+_INLINE_CODE_RE = re.compile(r"`([^`\n<>]+)`")
+_BOLD_ITALIC_RE = re.compile(r"(?<!\*)\*\*\*(?=\S)([^*\n<>]+?)(?<=\S)\*\*\*(?!\*)")
+_BOLD_RE = re.compile(r"(?<!\*)\*\*(?=\S)([^\n<>]+?)(?<=\S)\*\*(?!\*)")
+_ITALIC_RE = re.compile(r"(?<!\*)\*(?=\S)([^*\n<>]+?)(?<=\S)\*(?!\*)")
+
+
+def _heading_to_bold(match: re.Match[str]) -> str:
+    title = match.group(1).strip()
+    if title.startswith("**") and title.endswith("**") and len(title) > 4:
+        title = title[2:-2].strip()
+    return f"**{title}**"
+
+
+def _convert_table_lines(text: str) -> str:
+    lines: list[str] = []
+    for line in text.split("\n"):
+        if _TABLE_LINE_RE.match(line):
+            if _TABLE_SEPARATOR_RE.match(line) and "-" in line:
+                continue
+            cells = [cell.strip() for cell in line.strip()[1:-1].split("|")]
+            non_empty = [cell for cell in cells if cell]
+            if non_empty:
+                lines.append("• " + " — ".join(non_empty))
+            continue
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def normalize_for_telegram(text: str) -> str:
+    """
+    Normalize LLM output into clean, Telegram-friendly Markdown/text:
+    removes fenced code blocks, horizontal rules, headings, and Markdown
+    tables, normalizes list bullets, and collapses excess blank lines.
+    """
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    normalized = _FENCED_CODE_RE.sub("", normalized)
+    normalized = _HORIZONTAL_RULE_RE.sub("", normalized)
+    normalized = _HEADING_RE.sub(_heading_to_bold, normalized)
+    normalized = _convert_table_lines(normalized)
+    normalized = _BULLET_RE.sub(r"\1• ", normalized)
+    normalized = _MULTI_NEWLINE_RE.sub("\n\n", normalized)
+    return normalized.strip()
+
+
+def _split_by_separators(
+    text: str, separators: tuple[str | None, ...], max_length: int
+) -> list[str]:
+    if not text:
+        return []
+    if len(text) <= max_length:
+        return [text]
+    if not separators:
+        return [text[i : i + max_length] for i in range(0, len(text), max_length)]
+
+    sep, rest = separators[0], separators[1:]
+    parts = text.split() if sep is None else [p for p in text.split(sep) if p]
+    joiner = " " if sep is None else sep
+
+    chunks: list[str] = []
+    current = ""
+
+    for part in parts:
+        if len(part) > max_length:
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.extend(_split_by_separators(part, rest, max_length))
+            continue
+
+        if not current:
+            current = part
+        elif len(current) + len(joiner) + len(part) <= max_length:
+            current = f"{current}{joiner}{part}"
+        else:
+            chunks.append(current)
+            current = part
+
+    if current:
+        chunks.append(current)
+
+    return chunks
+
+
+def split_message(
+    text: str, max_length: int = _DEFAULT_MAX_MESSAGE_LENGTH
+) -> list[str]:
+    """
+    Split text into non-empty chunks of at most `max_length` characters,
+    preferring paragraph, then line, then word boundaries, and hard-slicing
+    only unbroken tokens that exceed `max_length`.
+    """
+    if max_length <= 0:
+        raise ValueError(f"max_length must be positive, got {max_length}")
+
+    cleaned = text.strip()
+    if not cleaned:
+        return []
+    if len(cleaned) <= max_length:
+        return [cleaned]
+
+    return _split_by_separators(cleaned, ("\n\n", "\n", None), max_length)
+
+
+def render_telegram_html(chunk: str) -> str:
+    """
+    Escape HTML special characters and convert supported inline Markdown
+    (`code`, ***bold-italic***, **bold**, *italic*) into valid Telegram HTML.
+    """
+    escaped = html.escape(chunk, quote=False)
+    rendered = _INLINE_CODE_RE.sub(r"<code>\1</code>", escaped)
+    rendered = _BOLD_ITALIC_RE.sub(r"<b><i>\1</i></b>", rendered)
+    rendered = _BOLD_RE.sub(r"<b>\1</b>", rendered)
+    rendered = _ITALIC_RE.sub(r"<i>\1</i>", rendered)
+    return rendered
+
+
+def render_telegram_plain(chunk: str) -> str:
+    """
+    Strip paired inline Markdown markers for plain-text fallback when
+    Telegram rejects HTML formatting.
+    """
+    plain = _INLINE_CODE_RE.sub(r"\1", chunk)
+    plain = _BOLD_ITALIC_RE.sub(r"\1", plain)
+    plain = _BOLD_RE.sub(r"\1", plain)
+    plain = _ITALIC_RE.sub(r"\1", plain)
+    return plain
 
 
 class TelegramBot:
@@ -69,19 +208,31 @@ class TelegramBot:
         bot.run()
     """
 
-    def __init__(self, pipeline: RAGPipeline, token: str):
+    def __init__(
+        self,
+        pipeline: RAGPipeline,
+        token: str,
+        max_message_length: int = _DEFAULT_MAX_MESSAGE_LENGTH,
+    ):
         if not token or not token.strip():
             raise ValueError(
                 "TELEGRAM_BOT_TOKEN is missing or empty. Set it in config.py "
                 "(or whatever environment/secret store config.py reads it "
                 "from) before starting the bot."
             )
+        if max_message_length <= 0:
+            raise ValueError(
+                f"max_message_length must be positive, got {max_message_length}"
+            )
 
         self.pipeline = pipeline
         self.token = token
+        self.max_message_length = max_message_length
         self.app: Application = (
             ApplicationBuilder()
             .token(self.token)
+            .connect_timeout(15.0)
+            .read_timeout(30.0)
             .post_init(self._on_startup)
             .post_shutdown(self._on_shutdown)
             .build()
@@ -152,7 +303,52 @@ class TelegramBot:
 
         latency = time.perf_counter() - start
         debug.debug_bot_response(chat_id, len(answer.text), latency)
-        await message.reply_text(answer.text)
+        await self._send_answer(update, context, answer.text)
+
+    async def _send_answer(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE, text: str
+    ) -> None:
+        message = update.message
+        chat_id = update.effective_chat.id
+        normalized = normalize_for_telegram(text)
+        chunks = split_message(normalized, max_length=self.max_message_length)
+        if not chunks:
+            await message.reply_text(GENERIC_ERROR_MESSAGE)
+            return
+
+        for index, chunk in enumerate(chunks):
+            await self._send_chunk(
+                message=message,
+                context=context,
+                chat_id=chat_id,
+                html_text=render_telegram_html(chunk),
+                plain_text=render_telegram_plain(chunk),
+                is_reply=(index == 0),
+            )
+
+    async def _send_chunk(
+        self,
+        message,
+        context: ContextTypes.DEFAULT_TYPE,
+        chat_id: int,
+        html_text: str,
+        plain_text: str,
+        is_reply: bool,
+    ) -> None:
+        send_fn = (
+            (lambda body, **kw: message.reply_text(body, **kw))
+            if is_reply
+            else (
+                lambda body, **kw: context.bot.send_message(
+                    chat_id=chat_id, text=body, **kw
+                )
+            )
+        )
+        try:
+            await send_fn(html_text, parse_mode=ParseMode.HTML)
+        except BadRequest as exc:
+            debug.debug_bot_error(chat_id, exc)
+            await send_fn(plain_text)
 
     async def _keep_typing(self, context: ContextTypes.DEFAULT_TYPE, chat_id: int) -> None:
         """
@@ -172,4 +368,4 @@ class TelegramBot:
 
     def run(self) -> None:
         """Start polling. Blocks until interrupted (e.g. Ctrl+C)."""
-        self.app.run_polling()
+        self.app.run_polling(bootstrap_retries=5)
