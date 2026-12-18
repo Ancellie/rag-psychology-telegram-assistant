@@ -35,12 +35,25 @@ def _derive_title_from_filename(stem: str) -> str:
     """
     Files are plain transcripts with no markdown headers, so there is no
     in-text title to extract. Derive a human-readable title from the
-    filename instead: '042_defense-mechanisms' -> 'Defense Mechanisms'.
+    filename instead, supporting both:
+    - natural numbered titles: '1. Introduction - Goals & Fundamentals' ->
+      'Introduction - Goals & Fundamentals'
+    - slug-style names: '042_defense-mechanisms' -> 'Defense Mechanisms'
     """
-    without_id = re.sub(r"^\d+[_\-\s]*", "", stem)
-    words = re.split(r"[_\-]+", without_id.strip())
-    words = [w for w in words if w]
-    return " ".join(w.capitalize() for w in words) if words else stem
+    without_id = re.sub(r"^\d+[.)_\-\s]+", "", stem).strip()
+    if not without_id:
+        return stem
+
+    if " " in without_id:
+        return re.sub(r"\s+", " ", without_id.replace("_", " ")).strip()
+
+    if "_" in without_id or "-" in without_id:
+        words = [w for w in re.split(r"[_\-]+", without_id) if w]
+        if not words:
+            return stem
+        return " ".join(w.capitalize() if w.islower() else w for w in words)
+
+    return without_id.capitalize() if without_id.islower() else without_id
 
 
 def _list_markdown_files(raw_dir: Path) -> list[Path]:

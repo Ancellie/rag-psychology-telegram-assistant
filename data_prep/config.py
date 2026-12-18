@@ -11,6 +11,24 @@ load_dotenv()
 import os
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    """Parse a boolean environment variable with clear validation."""
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+
+    value = raw.strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+
+    raise ValueError(
+        f"Invalid boolean value for {name}: {raw!r}. "
+        f"Use true/false, 1/0, yes/no, or on/off."
+    )
+
+
 # --- Paths ---
 BASE_DIR = Path(__file__).resolve().parent
 RAW_DIR = BASE_DIR / "data" / "raw"
@@ -117,16 +135,14 @@ HF_LLM_BNB_4BIT_USE_DOUBLE_QUANT = True
 # per-stage flag on regardless of their individual values (see
 # src/debug.py:is_enabled()). Leave DEBUG=False and toggle the specific
 # stage flags for targeted debugging instead.
-DEBUG = True
-DEBUG_RETRIEVAL = True   # query + retrieved chunks (id, lesson, score, preview)
-DEBUG_PROMPT = True      # exact system/context/user text sent to the LLM
-DEBUG_GENERATION = True  # raw model output + final Answer + token counts
-DEBUG_TIMINGS = True     # per-stage wall-clock time (retrieval/prompt/generation/total)
-DEBUG_BOT = True
+DEBUG = _env_bool("DEBUG", default=True)
+DEBUG_RETRIEVAL = _env_bool("DEBUG_RETRIEVAL", default=False)   # query + retrieved chunks (id, lesson, score, preview)
+DEBUG_PROMPT = _env_bool("DEBUG_PROMPT", default=False)         # exact system/context/user text sent to the LLM
+DEBUG_GENERATION = _env_bool("DEBUG_GENERATION", default=False) # raw model output + final Answer + token counts
+DEBUG_TIMINGS = _env_bool("DEBUG_TIMINGS", default=False)       # per-stage wall-clock time (retrieval/prompt/generation/total)
+DEBUG_BOT = _env_bool("DEBUG_BOT", default=False)
 
 # --- Telegram bot ---
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_MAX_MESSAGE_LENGTH = 4096
-
-# --- Debug ---
 

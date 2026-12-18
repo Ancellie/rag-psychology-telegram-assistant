@@ -1,12 +1,12 @@
 # Статус проєкту
 
-Останнє оновлення: після завершення **Етапу 1** із [docs/TASKS.md](TASKS.md) (якість і читабельність відповідей у Telegram на Mac, Apple M5, Python `3.14.7`).
+Останнє оновлення: після завершення **Етапу 1** та **Етапу 3** із [docs/TASKS.md](TASKS.md) (якість відповідей у Telegram, чистота даних і техборг на Mac, Apple M5, Python `3.14.7`).
 
 ---
 
 ## Поточний фокус
 
-Завершено **Етап 1** покращення якості відповідей у Telegram: піднято `GROQ_MAX_TOKENS` до `2000`, оновлено дефолтну модель на `openai/gpt-oss-120b`, адаптовано системний промпт під Telegram-форматування й природну мову без кальок з автосубтитрів, а в `TelegramBot` додано нормалізацію Markdown, розбиття повідомлень понад `4096` символів і HTML-рендеринг із fallback у plain text. Наступний крок — **Етап 2** у [docs/TASKS.md](TASKS.md).
+Завершено **Етап 1** (якість і читабельність відповідей у Telegram) та **Етап 3** (чистота даних і техборг): виправлено парсинг `lesson_title` у `loader.py` і оновлено всі 1714 записів у `chunks.json` без переіндексації FAISS, прибрано `FutureWarning` у `embedder.py` через `get_embedding_dimension()`, а всі прапори `DEBUG*` переведено на керування через `.env`. Наступний крок — **Етап 2** у [docs/TASKS.md](TASKS.md).
 
 ## Прийняті рішення
 
@@ -22,6 +22,8 @@
 - **Офлайн-пайплайн і зібрана база знань (`data_prep/`)**:
   - `src/loader.py`, `src/cleaner.py`, `src/chunker.py`, `src/embedder.py`, `src/storage.py`, `scripts/run_ingestion.py`, `scripts/analyze_chunks.py`.
   - Інгестію виконано успішно (`run_ingestion.py` на Apple M5 MPS): оброблено **243** файли уроків (`0` помилок, один файл `9. ...md` має 0 байт -> 0 чанків), створено **1714** чанків у `data_prep/data/processed/chunks.json` та індекс `index.faiss` за `101.3 s` (середній розмір чанку — `348.81` слів, медіана — `373`).
+  - Виправлено `_derive_title_from_filename()` у `src/loader.py` (коректна підтримка нумерованих назв із крапкою/дужкою та slug-імен) і оновлено `lesson_title` у всіх **1714** записах `chunks.json`; у `src/embedder.py` замінено `get_sentence_embedding_dimension()` на `get_embedding_dimension()` (без `FutureWarning`).
+  - У `config.py` (та `.env.example`) додано `_env_bool()` для керування `DEBUG` і покроковими прапорами `DEBUG_*` через `.env`.
 - **Шар пошуку (`data_prep/src/retrieval/`)**:
   - `Retriever` завантажує `index.faiss` і `chunks.json`, перевіряє `ntotal == len(chunks)` і повертає `list[RetrievedChunk]`.
 - **Шар побудови промпта (`data_prep/src/prompt/`)**:

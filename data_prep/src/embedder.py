@@ -44,7 +44,7 @@ class Embedder:
 
         self.passage_prefix = passage_prefix
         self.batch_size = batch_size
-        self.embedding_dim = self.model.get_sentence_embedding_dimension()
+        self.embedding_dim = self.model.get_embedding_dimension()
 
     def embed_passages_batched(
         self,
